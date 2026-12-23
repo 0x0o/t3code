@@ -641,6 +641,8 @@ const make = Effect.gen(function* () {
   >();
 
   const closedPendingTabs = new Set<string>();
+  /** Kept until the tab closes, so its files stay reachable while its page is unloaded. */
+  const downloadsByTab = new Map<string, Array<ServerDownload>>();
   const adoptedPages = new Map<
     string,
     { readonly page: Page; readonly openerTabId: string; readonly desktopMissed: boolean }
@@ -1327,7 +1329,7 @@ const make = Effect.gen(function* () {
       desktopMissed: adopted?.desktopMissed ?? (desktopChannel.available && desktop === null),
       profileId: snapshot.profileId,
       openerTabId: adopted?.openerTabId,
-      downloads: [],
+      downloads: downloadsByTab.get(tabKey(snapshot.threadId, snapshot.tabId)) ?? [],
       fileChooser: null,
       dialog: null,
       authWaiters: new Set(),
@@ -1643,8 +1645,10 @@ const make = Effect.gen(function* () {
       NodeCrypto.createHash("sha256").update(tabKey(tab.threadId, tab.tabId)).digest("hex"),
     );
 
-  const removeDownloads = (tab: DesktopBrowserChannel.DesktopTabKey) =>
+  const removeDownloads = (tab: DesktopBrowserChannel.DesktopTabKey) => {
+    downloadsByTab.delete(tabKey(tab.threadId, tab.tabId));
     void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
+  };
 
   const clearAbortedNavigation = (tab: ServerTab) => {
     if (tab.abortedNavigation !== null) clearTimeout(tab.abortedNavigation.timer);
@@ -1715,6 +1719,7 @@ const make = Effect.gen(function* () {
         completedAt: new Date().toISOString(),
       };
       tab.downloads.push(saved);
+      downloadsByTab.set(tabKey(tab.threadId, tab.tabId), tab.downloads);
       for (const evicted of tab.downloads.splice(0, tab.downloads.length - DOWNLOAD_LIMIT)) {
         await NodeFSP.rm(evicted.path, { force: true }).catch(constVoid);
       }
@@ -1854,9 +1859,9 @@ const make = Effect.gen(function* () {
 
   const openDownload: ServerBrowser["Service"]["openDownload"] = (input) =>
     Effect.sync(() => {
-      const download = tabs
+      const download = downloadsByTab
         .get(tabKey(input.threadId, input.tabId))
-        ?.downloads.find((candidate) => candidate.id === input.downloadId);
+        ?.find((candidate) => candidate.id === input.downloadId);
       return download === undefined
         ? Option.none()
         : Option.some({ path: download.path, fileName: download.fileName });
@@ -2182,12 +2187,28 @@ const make = Effect.gen(function* () {
     });
   };
 
-  const latestUnloadedSession = async (threadId: ThreadId, agentSessionId?: string) => {
-    const sessions = await unloadedSessions(threadId);
-    return (
-      sessions.findLast((session) => session.automationOwner === agentSessionId) ?? sessions.at(-1)
-    );
+  /** The tab a request without one means: the caller's own, loaded or not, before anyone else's. */
+  const defaultTabId = async (threadId: ThreadId, agentSessionId?: string) => {
+    const live = latestThreadTab(threadId, agentSessionId);
+    if (live && live.control.agentId === agentSessionId) return live.tabId;
+    const unloaded = await unloadedSessions(threadId);
+    const own =
+      agentSessionId === undefined
+        ? undefined
+        : unloaded.findLast((session) => session.automationOwner === agentSessionId);
+    return (own ?? live ?? unloaded.at(-1))?.tabId;
   };
+
+  const downloadEntries = ({ threadId, tabId }: DesktopBrowserChannel.DesktopTabKey) =>
+    (downloadsByTab.get(tabKey(threadId, tabId)) ?? []).map(
+      ({ fileName, path, sizeBytes, url, completedAt }) => ({
+        fileName,
+        path,
+        sizeBytes,
+        url,
+        completedAt,
+      }),
+    );
 
   const sessionUrl = ({ navStatus }: PreviewSessionSnapshot) =>
     navStatus._tag === "Idle" ? null : navStatus.url;
@@ -2220,6 +2241,7 @@ const make = Effect.gen(function* () {
       ...(session.viewport === undefined ? {} : { viewportSetting: session.viewport }),
       tabs: await threadTabEntries(ThreadId.make(session.threadId), agentSessionId),
       ...profileStatus(),
+      downloads: downloadEntries(session),
     };
   };
 
@@ -2497,13 +2519,7 @@ const make = Effect.gen(function* () {
       ...(viewport ? { viewport } : {}),
       tabs: await threadTabEntries(tab.threadId, agentSessionId),
       ...profileStatus(),
-      downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
-        path,
-        sizeBytes,
-        url,
-        completedAt,
-      })),
+      downloads: downloadEntries(tab),
     };
   };
 
@@ -2962,18 +2978,11 @@ const make = Effect.gen(function* () {
           "Multiple tabs belong to this agent session. Pass a tabId from preview_open or preview_status tabs.",
         reason: "tabRequired",
       });
-    const live =
-      request.tabId === undefined
-        ? latestThreadTab(request.threadId, request.agentSessionId)
-        : undefined;
-    const tabId =
-      request.tabId ??
-      (live ?? (await latestUnloadedSession(request.threadId, request.agentSessionId)))?.tabId;
+    const tabId = request.tabId ?? (await defaultTabId(request.threadId, request.agentSessionId));
     const tab =
-      live ??
-      (tabId === undefined
+      tabId === undefined
         ? undefined
-        : await runPromise(findTab(request.threadId, tabId).pipe(Effect.orElseSucceed(constVoid))));
+        : await runPromise(findTab(request.threadId, tabId).pipe(Effect.orElseSucceed(constVoid)));
     if (!tab) {
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationTabNotFoundError",
@@ -3007,17 +3016,12 @@ const make = Effect.gen(function* () {
     const input = request.input;
     switch (request.operation) {
       case "status": {
-        const tab =
-          request.tabId === undefined
-            ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId));
+        const tabId =
+          request.tabId ?? (await defaultTabId(request.threadId, request.agentSessionId));
+        const tab = tabId === undefined ? undefined : tabs.get(tabKey(request.threadId, tabId));
         const unloaded = tab
           ? undefined
-          : request.tabId === undefined
-            ? await latestUnloadedSession(request.threadId, request.agentSessionId)
-            : (await unloadedSessions(request.threadId)).find(
-                (session) => session.tabId === request.tabId,
-              );
+          : (await unloadedSessions(request.threadId)).find((session) => session.tabId === tabId);
         return unloaded
           ? unloadedStatus(unloaded, request.agentSessionId)
           : statusWithTitle(tab, request.agentSessionId);
@@ -3189,6 +3193,16 @@ const make = Effect.gen(function* () {
         // A stop cannot act twice (a retry finds no recording);
         // dropping a late one would leave capture running.
         return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
+      }
+    }
+    if (request.operation === "close" && request.tabId !== undefined) {
+      const unloaded = (await unloadedSessions(request.threadId)).find(
+        (session) => session.tabId === request.tabId,
+      );
+      // Loading the page only to close it would be slow, and could start the headless browser.
+      if (unloaded && unloaded.automationOwner === request.agentSessionId) {
+        await runPromise(manager.close({ threadId: request.threadId, tabId: request.tabId }));
+        return {};
       }
     }
     const tab = await requireTab(request);

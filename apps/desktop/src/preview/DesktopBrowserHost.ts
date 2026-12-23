@@ -716,6 +716,7 @@ export const make = Effect.gen(function* () {
             if (owner === undefined || !tab.streamingOwners.has(owner)) {
               tab.agentUsed = true;
               tab.agentLedAt = performance.now();
+              releaseFocusWhenIdle(tab);
             } else if (method.startsWith("Input.") && !POINTER_TRAVEL.has(params["type"])) {
               tab.agentLedAt = Number.NEGATIVE_INFINITY;
             }

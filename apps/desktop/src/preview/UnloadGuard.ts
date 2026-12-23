@@ -22,7 +22,7 @@ const guardsUnload = () => {
   const event = document.createEvent("BeforeUnloadEvent") as BeforeUnloadEvent;
   event.initEvent("beforeunload", false, true);
   window.dispatchEvent(event);
-  return event.defaultPrevented;
+  return event.defaultPrevented || event.returnValue !== "";
 };
 
 /** Reports whether unloading the page would lose something its saved history cannot bring back. */

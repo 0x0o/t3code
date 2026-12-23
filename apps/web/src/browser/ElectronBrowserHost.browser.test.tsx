@@ -182,8 +182,10 @@ describe("ElectronBrowserHost", () => {
     mocks.unloadTab.mockImplementation(async (tabId) =>
       tabId.includes('"tab_0"') ? null : `about:blank#${tabId}`,
     );
+    // Typing a URL into a blank tab needs its page, and nothing would load that again.
+    const blank = { ...tabs[0]!, tabId: "tab_blank", navStatus: { _tag: "Idle" as const } };
     reconcilePreviewServerSessions(threadRef, {
-      sessions: tabs,
+      sessions: [...tabs, blank],
       serverEpoch: "server-a",
       revision: 1,
     });
@@ -192,24 +194,24 @@ describe("ElectronBrowserHost", () => {
       [...screen.container.querySelectorAll("webview")].map((node) =>
         node.getAttribute("data-preview-server-tab"),
       );
-    expect(loaded()).toHaveLength(10);
+    expect(loaded()).toHaveLength(11);
 
     // A burst of tabs is trimmed long before any of them is old.
     await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(loaded()).toHaveLength(8);
+    expect(loaded()).toHaveLength(9);
     await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
-    expect(loaded()).toEqual(["tab_0"]);
+    expect(loaded()).toEqual(["tab_0", "tab_blank"]);
 
     await act(async () => {
       reconcilePreviewServerSessions(threadRef, {
-        sessions: tabs.map((tab) =>
+        sessions: [...tabs, blank].map((tab) =>
           tab.tabId === "tab_3" ? { ...tab, updatedAt: "2026-01-01T00:20:00.000Z" } : tab,
         ),
         serverEpoch: "server-a",
         revision: 2,
       });
     });
-    expect(loaded()).toEqual(["tab_0", "tab_3"]);
+    expect(loaded()).toEqual(["tab_0", "tab_3", "tab_blank"]);
     expect(
       screen.container.querySelector('[data-preview-server-tab="tab_3"]')?.getAttribute("src"),
     ).toMatch(/^about:blank#.*tab_3/);

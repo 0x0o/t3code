@@ -3522,7 +3522,32 @@ it.effect("an agent still finds and uses its tab after the desktop unloads the p
         operation: "navigate",
         input: { url: "http://localhost:5173/cart" },
       });
-      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      // The user's own tab stays loaded in the same thread.
+      desktopRendersNext = true;
+      const userTab = yield* manager.open({
+        threadId: scope.thread.threadId,
+        url: "http://localhost:5173/user",
+        runtime: "server",
+      });
+      const userTabId = PreviewTabId.make(userTab.tabId);
+      yield* broker.invoke({
+        scope: asSession("agent-b"),
+        tabId: userTabId,
+        operation: "status",
+        input: {},
+      });
+      // Closing its latest tab leaves the agent without a current one, so the server picks.
+      const latest = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      yield* broker.invoke({
+        scope,
+        tabId: PreviewTabId.make(latest.tabId!),
+        operation: "close",
+        input: {},
+      });
       const connections = desktopConnections.length;
       desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId });
       yield* Effect.promise(() => desktopReleased.promise);
@@ -3536,7 +3561,10 @@ it.effect("an agent still finds and uses its tab after the desktop unloads the p
         tabId,
         visible: false,
         control: { owner: "agent", ownedByCaller: true },
-        tabs: [{ tabId, ownedByCaller: true, visible: false }],
+        tabs: [
+          { tabId: userTabId, ownedByCaller: false },
+          { tabId, ownedByCaller: true, visible: false },
+        ],
       });
       // Reading the status leaves the page unloaded; using the tab loads it.
       expect(desktopConnections).toHaveLength(connections);
@@ -3546,9 +3574,9 @@ it.effect("an agent still finds and uses its tab after the desktop unloads the p
         input: { url: "http://localhost:5173/checkout" },
       });
       expect(desktopConnections).toHaveLength(connections + 1);
-      const after = yield* manager.list({ threadId: scope.thread.threadId });
-      expect(after.sessions.map((session) => session.tabId)).toEqual(
-        sessions.map((session) => session.tabId),
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(sessions.map((session) => session.tabId).toSorted()).toEqual(
+        [tabId, userTabId].toSorted(),
       );
     }),
   ).pipe(Effect.provide(layer)),

@@ -148,6 +148,15 @@ const CAPTURE_PAGE_ATTEMPT_TIMEOUT_MS = 1_000;
 const BUSY_PAGE_PROBE_MS = 1_000;
 const PAGE_UNLOAD_TIMEOUT_MS = 5_000;
 const UNLOADED_TAB_SRC = "about:blank#t3-unloaded-tab=";
+/**
+ * The preload runs only in the main frame, so an embedded editor is asked directly. Chromium cannot
+ * say whether its text is new, so any text in a frame a person used keeps the page.
+ */
+const FRAME_HOLDS_TEXT = `navigator.userActivation.hasBeenActive &&
+  (document.designMode === "on" ||
+    [...document.querySelectorAll('textarea, input:not([type="hidden"]), [contenteditable]')].some(
+      (field) => (field.isContentEditable ? field.textContent : field.value ?? "").trim() !== "",
+    ))`;
 /** The world Electron runs an isolated preload in. */
 const PRELOAD_WORLD_ID = 999;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
@@ -2179,26 +2188,33 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           wc.isCurrentlyAudible() ||
           wc.isDevToolsOpened() ||
           Ref.getUnsafe(pickSessionsRef).has(tabId) ||
+          SynchronizedRef.getUnsafe(frameCaptureSessionsRef).has(tabId) ||
+          (serverTab !== undefined && browserHost.isShown(serverTab)) ||
           (serverTab !== undefined && browserHost.isBusy(serverTab));
         if (inUse()) return null;
         const context = { operation: "unloadTab", tabId, webContentsId: wc.id };
         // A page that does not answer may be showing a dialog, so it stays too.
-        const keepsPage = yield* attemptPromise(context, () =>
-          wc.executeJavaScriptInIsolatedWorld(PRELOAD_WORLD_ID, [
-            { code: `globalThis.${KEEPS_PAGE_LOADED_GLOBAL}?.() ?? false` },
-          ]),
-        ).pipe(
+        const keepsPage = yield* attemptPromise(context, async () => {
+          const frames = wc.mainFrame.framesInSubtree.filter((frame) => frame !== wc.mainFrame);
+          const held = await Promise.all(
+            frames.map((frame) => frame.executeJavaScript(FRAME_HOLDS_TEXT).catch(() => false)),
+          );
+          // Asked last: the page may react to its unsaved-changes guard as if it were leaving.
+          return (
+            held.includes(true) ||
+            wc.executeJavaScriptInIsolatedWorld(PRELOAD_WORLD_ID, [
+              { code: `globalThis.${KEEPS_PAGE_LOADED_GLOBAL}?.() ?? false` },
+            ])
+          );
+        }).pipe(
           Effect.timeoutOption(BUSY_PAGE_PROBE_MS),
           Effect.map(Option.getOrElse(() => true)),
           Effect.orElseSucceed(() => true),
         );
         if (keepsPage !== false || inUse()) return null;
-        yield* attempt(context, () =>
-          unloadedHistories.set(tabId, {
-            entries: wc.navigationHistory.getAllEntries(),
-            index: wc.navigationHistory.getActiveIndex(),
-          }),
-        );
+        const entries = yield* attempt(context, () => wc.navigationHistory.getAllEntries());
+        if (entries.length === 0) return null;
+        unloadedHistories.set(tabId, { entries, index: wc.navigationHistory.getActiveIndex() });
         // Removing the webview would skip the page's `pagehide`, where sites save drafts.
         yield* Effect.callback<void>((resume) => {
           wc.once("destroyed", () => resume(Effect.void));

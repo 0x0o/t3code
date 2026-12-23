@@ -179,13 +179,17 @@ export function HostedBrowserWebview(props: {
     const restoreSrc = await (
       previewBridge?.unloadTab?.(runtimeTabId) ?? Promise.resolve(null)
     ).catch(() => null);
-    unloadingRef.current = false;
-    if (restoreSrc === null) return;
+    if (restoreSrc === null) {
+      unloadingRef.current = false;
+      return;
+    }
     setRecoverySrc(restoreSrc);
     setWebviewGeneration((generation) => generation + 1);
     setUnloadedAt(updatedAt);
   });
-  const inactive = clientSettingsHydrated && config !== null && !unloaded && !inUse;
+  // A blank tab has no surface even while it is on screen, and typing a URL into it needs its page.
+  const inactive =
+    clientSettingsHydrated && config !== null && initialUrl !== null && !unloaded && !inUse;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- times how long the page goes unused, to free its renderer process
   useEffect(() => {
     if (!inactive) return;
@@ -198,6 +202,7 @@ export function HostedBrowserWebview(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the webview's webContents with the desktop bridge and listens for crashes and focus
   useEffect(() => {
+    unloadingRef.current = false;
     const webview = webviewRef.current;
     const bridge = previewBridge;
     if (!clientSettingsHydrated || !webview || !config || !bridge) return;
