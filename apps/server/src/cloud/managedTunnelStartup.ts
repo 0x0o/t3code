@@ -245,12 +245,15 @@ export const makeManagedTunnelRecovery = Effect.fn("ManagedTunnelRecovery.make")
                 const onRelayRequest = Effect.sync(() => {
                   contactedRelay = true;
                 });
-                const dnsMissing = request?.dnsMissing ?? false;
-                // Each DNS repair is a full provision, so a failed one waits for the next request.
-                const once = dnsMissing && !request?.tunnelRejected;
-                return options.recover(config, { onRelayRequest, dnsMissing }).pipe(
+                let dnsMissing = request?.dnsMissing ?? false;
+                return Effect.suspend(() => {
+                  const attempt = options.recover(config, { onRelayRequest, dnsMissing });
+                  // A DNS repair is a full provision, too costly to repeat on a failing relay.
+                  dnsMissing = false;
+                  return attempt;
+                }).pipe(
                   Effect.retry({
-                    while: (error) => !once && options.isRetryable(error),
+                    while: (error) => !request?.dnsOnly && options.isRetryable(error),
                     schedule: managedTunnelRecoveryRetrySchedule,
                   }),
                   Effect.onExit((exit) =>

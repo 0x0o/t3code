@@ -207,7 +207,7 @@ export function classifyReachability(
       return fail(
         "dns_failed",
         "The T3 Connect address is missing from public DNS.",
-        "Wait. T3 Code asks T3 Connect to publish it again after 5 minutes, and it can take 30 more to appear. If it stays, restart T3 Code.",
+        "Wait. T3 Code asks T3 Connect to publish it again after 5 minutes, and it can take 30 more to appear. If it stays, run `t3 connect` again.",
       );
     }
     return fail(
@@ -589,7 +589,9 @@ const make = Effect.gen(function* () {
     // An unlink also removes the record.
     if (Option.isNone(config) || Option.isSome(revoked)) return;
     // Concurrent checks can both be due; only one asks.
-    const claimed = yield* Ref.modify(missingDnsAskedAtRef, (last) => [last === askedAt, now]);
+    const claimed = yield* Ref.modify(missingDnsAskedAtRef, (last) =>
+      last === askedAt ? [true, now] : [false, last],
+    );
     if (claimed) yield* runtime.requestRecovery(config.value, { dnsMissing: true });
   });
 

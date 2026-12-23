@@ -72,6 +72,8 @@ export interface CloudManagedEndpointRecoveryRequest {
   readonly tunnelRejected: boolean;
   /** Public DNS lost the tunnel's hostname, so the relay must not trust its stored record. */
   readonly dnsMissing: boolean;
+  /** Nothing else asked, so the connector is up and a failed repair can wait for the next request. */
+  readonly dnsOnly: boolean;
   /** Wakes a long cooldown if the edge rejects the tunnel while this request is waiting. */
   readonly nextRejection: Effect.Effect<void>;
 }
@@ -303,6 +305,7 @@ export const make = Effect.gen(function* () {
         config,
         tunnelRejected: rejected || replaced?.tunnelRejected === true,
         dnsMissing: dnsMissing || replaced?.dnsMissing === true,
+        dnsOnly: dnsMissing && replaced?.dnsOnly !== false,
         nextRejection: Deferred.await(nextRejection),
       };
       Queue.offerUnsafe(recoveryRequests, pending);
