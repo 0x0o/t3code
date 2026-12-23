@@ -2178,13 +2178,13 @@ const make = Effect.gen(function* () {
     );
   };
 
-  /** Open tabs whose desktop page is unloaded, least recently updated first. */
+  /** Open tabs without a connected page, still loading one included, least recently updated first. */
   const unloadedSessions = async (threadId: ThreadId) => {
     const { sessions } = await runPromise(manager.list({ threadId }));
-    return sessions.filter((session) => {
-      const key = tabKey(session.threadId, session.tabId);
-      return session.runtime === "server" && !tabs.has(key) && !pendingTabs.has(key);
-    });
+    return sessions.filter(
+      (session) =>
+        session.runtime === "server" && !tabs.has(tabKey(session.threadId, session.tabId)),
+    );
   };
 
   /** The tab a request without one means: the caller's own, loaded or not, before anyone else's. */
@@ -2236,7 +2236,7 @@ const make = Effect.gen(function* () {
       tabId: session.tabId,
       url: sessionUrl(session),
       title: (session.navStatus._tag !== "Idle" && session.navStatus.title) || null,
-      loading: false,
+      loading: session.navStatus._tag === "Loading",
       control: { owner, ownedByCaller, generation: 0 },
       ...(session.viewport === undefined ? {} : { viewportSetting: session.viewport }),
       tabs: await threadTabEntries(ThreadId.make(session.threadId), agentSessionId),
@@ -2967,7 +2967,20 @@ const make = Effect.gen(function* () {
     );
   };
 
-  const requireTab = async (request: PreviewAutomationRequest) => {
+  const agentMismatch = () =>
+    new BrowserControlInterrupted({
+      message:
+        "This tab belongs to another agent session. You can read it, but open your own tab to act.",
+      reason: "agentMismatch",
+    });
+
+  const unclaimedTab = () =>
+    new BrowserControlInterrupted({
+      message: "This tab has no agent owner. Ask the user to close it in the browser panel.",
+      reason: "unclaimedTab",
+    });
+
+  const targetTabId = async (request: PreviewAutomationRequest) => {
     if (!request.agentSessionId)
       throw new BrowserControlInterrupted({
         message: "The agent session is missing. Reconnect the provider.",
@@ -2978,7 +2991,11 @@ const make = Effect.gen(function* () {
           "Multiple tabs belong to this agent session. Pass a tabId from preview_open or preview_status tabs.",
         reason: "tabRequired",
       });
-    const tabId = request.tabId ?? (await defaultTabId(request.threadId, request.agentSessionId));
+    return request.tabId ?? (await defaultTabId(request.threadId, request.agentSessionId));
+  };
+
+  const requireTab = async (request: PreviewAutomationRequest) => {
+    const tabId = await targetTabId(request);
     const tab =
       tabId === undefined
         ? undefined
@@ -2989,12 +3006,11 @@ const make = Effect.gen(function* () {
         message: "No server preview tab is open for this thread. Call preview_open first.",
       });
     }
-    if (!READ_OPERATIONS.has(request.operation) && !tab.control.agentMayAct(request.agentSessionId))
-      throw new BrowserControlInterrupted({
-        message:
-          "This tab belongs to another agent session. You can read it, but open your own tab to act.",
-        reason: "agentMismatch",
-      });
+    if (
+      !READ_OPERATIONS.has(request.operation) &&
+      !tab.control.agentMayAct(request.agentSessionId!)
+    )
+      throw agentMismatch();
     return tab;
   };
 
@@ -3195,24 +3211,23 @@ const make = Effect.gen(function* () {
         return tab.control.agent(request.agentSessionId ?? "", () => stopRecording(tab));
       }
     }
-    if (request.operation === "close" && request.tabId !== undefined) {
+    if (request.operation === "close") {
+      const tabId = await targetTabId(request);
       const unloaded = (await unloadedSessions(request.threadId)).find(
-        (session) => session.tabId === request.tabId,
+        (session) => session.tabId === tabId,
       );
       // Loading the page only to close it would be slow, and could start the headless browser.
-      if (unloaded && unloaded.automationOwner === request.agentSessionId) {
-        await runPromise(manager.close({ threadId: request.threadId, tabId: request.tabId }));
+      if (unloaded) {
+        if (unloaded.automationOwner === undefined) throw unclaimedTab();
+        if (unloaded.automationOwner !== request.agentSessionId) throw agentMismatch();
+        await runPromise(manager.close({ threadId: request.threadId, tabId: unloaded.tabId }));
         return {};
       }
     }
     const tab = await requireTab(request);
     // Closing must unblock an action waiting on a dialog, without queueing behind it.
     if (request.operation === "close") {
-      if (tab.control.agentId === null)
-        throw new BrowserControlInterrupted({
-          message: "This tab has no agent owner. Ask the user to close it in the browser panel.",
-          reason: "unclaimedTab",
-        });
+      if (tab.control.agentId === null) throw unclaimedTab();
       if (tab.control.controller !== null)
         throw new BrowserControlInterrupted({
           message: "A human controls this tab.",
@@ -4095,6 +4110,9 @@ const make = Effect.gen(function* () {
       if (!viewerClosed && !streamPaused && liveFrameGeneration === generationBeforeStart) {
         yield* Effect.forkScoped(Effect.promise(() => pushStill(false)));
       }
+    } else {
+      // Tells the desktop that this session is a viewer, so it keeps the page loaded.
+      void session.send("Page.stopScreencast").catch(constVoid);
     }
     const setPaused: ServerBrowserViewer["setPaused"] = Effect.fn("ServerBrowser.setPaused")(
       (paused: boolean) =>

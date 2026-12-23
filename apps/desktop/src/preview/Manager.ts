@@ -93,6 +93,7 @@ import {
   RECORDING_CONTROLLER_CHANNEL,
   RECORDING_POINTER_CHANNEL,
   START_PICK_CHANNEL,
+  TEXT_FIELD_SELECTOR,
   THUMB_PRESS_CHANNEL,
 } from "./GuestProtocol.ts";
 import { isPreviewAnnotationPayload } from "./PickedElementPayload.ts";
@@ -152,11 +153,17 @@ const UNLOADED_TAB_SRC = "about:blank#t3-unloaded-tab=";
  * The preload runs only in the main frame, so an embedded editor is asked directly. Chromium cannot
  * say whether its text is new, so any text in a frame a person used keeps the page.
  */
-const FRAME_HOLDS_TEXT = `navigator.userActivation.hasBeenActive &&
+const FRAME_KEEPS_PAGE_LOADED = `navigator.userActivation.hasBeenActive &&
   (document.designMode === "on" ||
-    [...document.querySelectorAll('textarea, input:not([type="hidden"]), [contenteditable]')].some(
+    [...document.querySelectorAll(${JSON.stringify(`${TEXT_FIELD_SELECTOR}, [contenteditable]`)})].some(
       (field) => (field.isContentEditable ? field.textContent : field.value ?? "").trim() !== "",
-    ))`;
+    ) ||
+    (() => {
+      const event = document.createEvent("BeforeUnloadEvent");
+      event.initEvent("beforeunload", false, true);
+      window.dispatchEvent(event);
+      return event.defaultPrevented || event.returnValue !== "";
+    })())`;
 /** The world Electron runs an isolated preload in. */
 const PRELOAD_WORLD_ID = 999;
 const PICTURE_IN_PICTURE_INITIAL_WIDTH = 480;
@@ -2186,6 +2193,7 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         const inUse = () =>
           wc.isDestroyed() ||
           wc.isCurrentlyAudible() ||
+          browserSession.usesCaptureDevice(wc) ||
           wc.isDevToolsOpened() ||
           Ref.getUnsafe(pickSessionsRef).has(tabId) ||
           SynchronizedRef.getUnsafe(frameCaptureSessionsRef).has(tabId) ||
@@ -2197,7 +2205,9 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
         const keepsPage = yield* attemptPromise(context, async () => {
           const frames = wc.mainFrame.framesInSubtree.filter((frame) => frame !== wc.mainFrame);
           const held = await Promise.all(
-            frames.map((frame) => frame.executeJavaScript(FRAME_HOLDS_TEXT).catch(() => false)),
+            frames.map((frame) =>
+              frame.executeJavaScript(FRAME_KEEPS_PAGE_LOADED).catch(() => false),
+            ),
           );
           // Asked last: the page may react to its unsaved-changes guard as if it were leaving.
           return (

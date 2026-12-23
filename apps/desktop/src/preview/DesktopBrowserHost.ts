@@ -706,6 +706,8 @@ export const make = Effect.gen(function* () {
             if (owner !== undefined) tab.streamingOwners.add(owner);
             syncPainting(tab);
           } else if (sessionId === undefined && method === "Page.stopScreencast") {
+            // A viewer that attaches paused stops before it ever starts.
+            if (owner !== undefined) tab.streamingOwners.add(owner);
             tab.screencasts.delete(owner);
             syncPainting(tab);
             if (tab.screencasts.size > 0) return Promise.resolve({});

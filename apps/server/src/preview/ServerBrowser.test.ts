@@ -3574,10 +3574,19 @@ it.effect("an agent still finds and uses its tab after the desktop unloads the p
         input: { url: "http://localhost:5173/checkout" },
       });
       expect(desktopConnections).toHaveLength(connections + 1);
+
+      // Closing an unloaded tab checks its owner, and never loads the page first.
+      for (const unloaded of [tabId, userTabId])
+        desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId: unloaded });
+      yield* Effect.promise(() => vi.waitUntil(() => releasedDesktopTabs.includes(userTabId)));
+      const refused = yield* broker
+        .invoke<void>({ scope, tabId: userTabId, operation: "close", input: {} })
+        .pipe(Effect.flip);
+      expect(refused.message).toContain("no agent owner");
+      yield* broker.invoke({ scope, tabId, operation: "close", input: {} });
+      expect(desktopConnections).toHaveLength(connections + 1);
       const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
-      expect(sessions.map((session) => session.tabId).toSorted()).toEqual(
-        [tabId, userTabId].toSorted(),
-      );
+      expect(sessions.map((session) => session.tabId)).toEqual([userTabId]);
     }),
   ).pipe(Effect.provide(layer)),
 );

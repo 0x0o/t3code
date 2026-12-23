@@ -1,8 +1,4 @@
-import { KEEPS_PAGE_LOADED_GLOBAL } from "./GuestProtocol.ts";
-
-// Search fields are retyped in a moment, and most sites leave the last query in one.
-const TEXT_FIELD =
-  'textarea, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="search"], [role="searchbox"], [role="combobox"])';
+import { KEEPS_PAGE_LOADED_GLOBAL, TEXT_FIELD_SELECTOR } from "./GuestProtocol.ts";
 
 const holdsText = (field: HTMLElement) =>
   field.isConnected &&
@@ -34,7 +30,7 @@ export function installUnloadGuard(): void {
       const field = event.composedPath()[0];
       if (!event.isTrusted || !(field instanceof HTMLElement)) return;
       for (const other of edited) if (!holdsText(other)) edited.delete(other);
-      if (field.isContentEditable || field.matches(TEXT_FIELD)) edited.add(field);
+      if (field.isContentEditable || field.matches(TEXT_FIELD_SELECTOR)) edited.add(field);
     },
     true,
   );
