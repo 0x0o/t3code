@@ -3510,6 +3510,50 @@ it.effect("a stalled desktop viewer still gets its size, control and reconnect",
   ).pipe(Effect.provide(layer)),
 );
 
+it.effect("an agent still finds and uses its tab after the desktop unloads the page", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const manager = yield* Manager.PreviewManager;
+      desktopRendersNext = true;
+      const { broker, tabId } = yield* ready;
+      yield* broker.invoke({
+        scope,
+        tabId,
+        operation: "navigate",
+        input: { url: "http://localhost:5173/cart" },
+      });
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const connections = desktopConnections.length;
+      desktopDetaches.emit("detach", { threadId: scope.thread.threadId, tabId });
+      yield* Effect.promise(() => desktopReleased.promise);
+
+      const status = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "status",
+        input: {},
+      });
+      expect(status).toMatchObject({
+        tabId,
+        visible: false,
+        control: { owner: "agent", ownedByCaller: true },
+        tabs: [{ tabId, ownedByCaller: true, visible: false }],
+      });
+      // Reading the status leaves the page unloaded; using the tab loads it.
+      expect(desktopConnections).toHaveLength(connections);
+      yield* broker.invoke({
+        scope,
+        operation: "navigate",
+        input: { url: "http://localhost:5173/checkout" },
+      });
+      expect(desktopConnections).toHaveLength(connections + 1);
+      const after = yield* manager.list({ threadId: scope.thread.threadId });
+      expect(after.sessions.map((session) => session.tabId)).toEqual(
+        sessions.map((session) => session.tabId),
+      );
+    }),
+  ).pipe(Effect.provide(layer)),
+);
+
 it.effect("the tab the desktop shows is visible and picked for agents without a tab", () =>
   Effect.scoped(
     Effect.gen(function* () {

@@ -165,6 +165,15 @@ const tabMethod = (
     }),
   });
 
+const unloadTab = DesktopIpc.makeIpcMethod({
+  channel: IpcChannels.PREVIEW_UNLOAD_TAB_CHANNEL,
+  payload: DesktopPreviewTabInputSchema,
+  result: Schema.NullOr(Schema.String),
+  handler: Effect.fn("desktop.ipc.preview.unloadTab")(function* ({ tabId }) {
+    const manager = yield* PreviewManager.PreviewManager;
+    return yield* manager.unloadTab(tabId);
+  }),
+});
 const goBack = tabMethod(
   IpcChannels.PREVIEW_GO_BACK_CHANNEL,
   "desktop.ipc.preview.goBack",
@@ -578,6 +587,7 @@ export const methods = [
   setAudioMuted,
   setShown,
   setCaptureDrawn,
+  unloadTab,
   openDevTools,
   clearCookies,
   clearCache,

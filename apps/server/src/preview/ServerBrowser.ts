@@ -1188,7 +1188,8 @@ const make = Effect.gen(function* () {
       if (tab.isolatedContext) void closed.then(() => page.context().close()).catch(constVoid);
     }
     void tab.recording?.encoder.close().catch(constVoid);
-    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
+    // A tab whose desktop page unloaded is still open, and its agent may yet read what it saved.
+    if (closeSession || !sessionOpen(tab)) removeDownloads(tab);
     reportLiveTabs();
     if (closeSession) {
       runFork(manager.close({ threadId: tab.threadId, tabId: tab.tabId }).pipe(Effect.ignore));
@@ -1597,9 +1598,12 @@ const make = Effect.gen(function* () {
     if (desktop || adopted)
       void page.waitForLoadState("load").then(() => reportLoaded(tab), constVoid);
     // Existing desktop and popup PDFs can start loading before interception attaches.
+    // A headless page that takes over a loaded desktop tab starts blank, so it loads the page too.
+    const startsBlank = !adopted && !desktop;
     if (
-      snapshot.navStatus._tag === "Loading" &&
-      ((!adopted && !desktop) || isPdfAssetUrl(snapshot.navStatus.url))
+      (snapshot.navStatus._tag === "Loading" ||
+        (snapshot.navStatus._tag === "Success" && startsBlank)) &&
+      (startsBlank || isPdfAssetUrl(snapshot.navStatus.url))
     ) {
       tab.loading = true;
       const initialUrl = URL.parse(snapshot.navStatus.url);
@@ -1633,11 +1637,14 @@ const make = Effect.gen(function* () {
     ),
   );
   // Tab ids are opaque server strings; hashing keeps them out of the path.
-  const downloadDir = (tab: ServerTab) =>
+  const downloadDir = (tab: DesktopBrowserChannel.DesktopTabKey) =>
     NodePath.join(
       downloadsRoot,
       NodeCrypto.createHash("sha256").update(tabKey(tab.threadId, tab.tabId)).digest("hex"),
     );
+
+  const removeDownloads = (tab: DesktopBrowserChannel.DesktopTabKey) =>
+    void NodeFSP.rm(downloadDir(tab), { recursive: true, force: true }).catch(constVoid);
 
   const clearAbortedNavigation = (tab: ServerTab) => {
     if (tab.abortedNavigation !== null) clearTimeout(tab.abortedNavigation.timer);
@@ -2166,6 +2173,82 @@ const make = Effect.gen(function* () {
     );
   };
 
+  /** Open tabs whose desktop page is unloaded, least recently updated first. */
+  const unloadedSessions = async (threadId: ThreadId) => {
+    const { sessions } = await runPromise(manager.list({ threadId }));
+    return sessions.filter((session) => {
+      const key = tabKey(session.threadId, session.tabId);
+      return session.runtime === "server" && !tabs.has(key) && !pendingTabs.has(key);
+    });
+  };
+
+  const latestUnloadedSession = async (threadId: ThreadId, agentSessionId?: string) => {
+    const sessions = await unloadedSessions(threadId);
+    return (
+      sessions.findLast((session) => session.automationOwner === agentSessionId) ?? sessions.at(-1)
+    );
+  };
+
+  const sessionUrl = ({ navStatus }: PreviewSessionSnapshot) =>
+    navStatus._tag === "Idle" ? null : navStatus.url;
+
+  const unloadedTabEntry = (session: PreviewSessionSnapshot, agentSessionId?: string) => ({
+    tabId: session.tabId,
+    url: sessionUrl(session),
+    ...(session.openerTabId === undefined ? {} : { openerTabId: session.openerTabId }),
+    owner: session.automationOwner === undefined ? ("unclaimed" as const) : ("agent" as const),
+    ownedByCaller: (session.automationOwner ?? null) === agentSessionId,
+    visible: false,
+    ...(session.profileId === undefined ? {} : { profileId: session.profileId }),
+  });
+
+  /** Describes an unloaded tab without loading it; the first operation on its page does that. */
+  const unloadedStatus = async (
+    session: PreviewSessionSnapshot,
+    agentSessionId?: string,
+  ): Promise<PreviewAutomationStatus> => {
+    const { owner, ownedByCaller } = unloadedTabEntry(session, agentSessionId);
+    return {
+      available: true,
+      visible: false,
+      notVisibleReason: NOT_VISIBLE_REASON,
+      tabId: session.tabId,
+      url: sessionUrl(session),
+      title: (session.navStatus._tag !== "Idle" && session.navStatus.title) || null,
+      loading: false,
+      control: { owner, ownedByCaller, generation: 0 },
+      ...(session.viewport === undefined ? {} : { viewportSetting: session.viewport }),
+      tabs: await threadTabEntries(ThreadId.make(session.threadId), agentSessionId),
+      ...profileStatus(),
+    };
+  };
+
+  const threadTabEntries = async (threadId: ThreadId, agentSessionId?: string) => [
+    ...[...tabs.values()]
+      .filter((candidate) => candidate.threadId === threadId)
+      .map((candidate) => ({
+        tabId: candidate.tabId,
+        url: statusUrlOf(candidate),
+        ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
+        owner: tabOwner(candidate),
+        ownedByCaller: candidate.control.agentId === agentSessionId,
+        visible: isVisible(candidate),
+        ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
+      })),
+    ...(await unloadedSessions(threadId)).map((session) =>
+      unloadedTabEntry(session, agentSessionId),
+    ),
+  ];
+
+  const ownsSeveralTabs = async (threadId: ThreadId, agentSessionId: string) =>
+    [...tabs.values()].filter(
+      (tab) => tab.threadId === threadId && tab.control.agentId === agentSessionId,
+    ).length +
+      (await unloadedSessions(threadId)).filter(
+        (session) => session.automationOwner === agentSessionId,
+      ).length >
+    1;
+
   const tabOwner = (tab: ServerTab) =>
     tab.control.controller !== null
       ? ("human" as const)
@@ -2412,17 +2495,7 @@ const make = Effect.gen(function* () {
         : null,
       viewportSetting: tab.setting,
       ...(viewport ? { viewport } : {}),
-      tabs: [...tabs.values()]
-        .filter((candidate) => candidate.threadId === tab.threadId)
-        .map((candidate) => ({
-          tabId: candidate.tabId,
-          url: statusUrlOf(candidate),
-          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
-          owner: tabOwner(candidate),
-          ownedByCaller: candidate.control.agentId === agentSessionId,
-          visible: isVisible(candidate),
-          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
-        })),
+      tabs: await threadTabEntries(tab.threadId, agentSessionId),
       ...profileStatus(),
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
         fileName,
@@ -2883,21 +2956,24 @@ const make = Effect.gen(function* () {
       throw new BrowserControlInterrupted({
         message: "The agent session is missing. Reconnect the provider.",
       });
-    const owned = [...tabs.values()].filter(
-      (tab) => tab.threadId === request.threadId && tab.control.agentId === request.agentSessionId,
-    );
-    if (!request.tabIdExplicit && owned.length > 1)
+    if (!request.tabIdExplicit && (await ownsSeveralTabs(request.threadId, request.agentSessionId)))
       throw new BrowserControlInterrupted({
         message:
           "Multiple tabs belong to this agent session. Pass a tabId from preview_open or preview_status tabs.",
         reason: "tabRequired",
       });
-    const tab =
+    const live =
       request.tabId === undefined
         ? latestThreadTab(request.threadId, request.agentSessionId)
-        : await runPromise(
-            findTab(request.threadId, request.tabId).pipe(Effect.orElseSucceed(constVoid)),
-          );
+        : undefined;
+    const tabId =
+      request.tabId ??
+      (live ?? (await latestUnloadedSession(request.threadId, request.agentSessionId)))?.tabId;
+    const tab =
+      live ??
+      (tabId === undefined
+        ? undefined
+        : await runPromise(findTab(request.threadId, tabId).pipe(Effect.orElseSucceed(constVoid))));
     if (!tab) {
       throw new ServerBrowserPage.ServerBrowserOperationError({
         tag: "PreviewAutomationTabNotFoundError",
@@ -2930,13 +3006,22 @@ const make = Effect.gen(function* () {
   ): Promise<unknown> => {
     const input = request.input;
     switch (request.operation) {
-      case "status":
-        return statusWithTitle(
+      case "status": {
+        const tab =
           request.tabId === undefined
             ? latestThreadTab(request.threadId, request.agentSessionId)
-            : tabs.get(tabKey(request.threadId, request.tabId)),
-          request.agentSessionId,
-        );
+            : tabs.get(tabKey(request.threadId, request.tabId));
+        const unloaded = tab
+          ? undefined
+          : request.tabId === undefined
+            ? await latestUnloadedSession(request.threadId, request.agentSessionId)
+            : (await unloadedSessions(request.threadId)).find(
+                (session) => session.tabId === request.tabId,
+              );
+        return unloaded
+          ? unloadedStatus(unloaded, request.agentSessionId)
+          : statusWithTitle(tab, request.agentSessionId);
+      }
       case "open": {
         if (!request.agentSessionId)
           throw new BrowserControlInterrupted({
@@ -2948,10 +3033,7 @@ const make = Effect.gen(function* () {
         if (
           reuse &&
           !request.tabIdExplicit &&
-          [...tabs.values()].filter(
-            (tab) =>
-              tab.threadId === request.threadId && tab.control.agentId === request.agentSessionId,
-          ).length > 1
+          (await ownsSeveralTabs(request.threadId, request.agentSessionId))
         )
           throw new BrowserControlInterrupted({
             message: "Multiple tabs are open. Pass tabId or reuseExistingTab=false.",
@@ -3384,7 +3466,10 @@ const make = Effect.gen(function* () {
       }
       const key = tabKey(event.threadId, event.tabId);
       const tab = tabs.get(key);
-      if (event.type === "closed" && !tab && pendingTabs.has(key)) closedPendingTabs.add(key);
+      if (event.type === "closed" && !tab) {
+        if (pendingTabs.has(key)) closedPendingTabs.add(key);
+        removeDownloads(event);
+      }
       if (!tab) return;
       if (event.type === "closed") {
         closedSessions.add(key);
