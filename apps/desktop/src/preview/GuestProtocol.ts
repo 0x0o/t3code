@@ -23,7 +23,7 @@ export const ANNOTATION_VOICE_STATE_CHANNEL = "preview:annotation-voice-state";
 export const PRIMARY_PASTE_DISABLED_ARGUMENT = "--t3code-preview-primary-paste-disabled";
 // Search fields are retyped in a moment, and most sites leave the last query in one.
 const NON_TEXT_INPUT_TYPES =
-  "hidden checkbox radio range color file submit button reset image search".split(" ");
+  "hidden checkbox radio range color submit button reset image search".split(" ");
 export const TEXT_FIELD_SELECTOR = `textarea, input:not(${NON_TEXT_INPUT_TYPES.map(
   (type) => `[type="${type}"]`,
 ).join(", ")}, [role="searchbox"], [role="combobox"])`;

@@ -2237,6 +2237,15 @@ const make = Effect.gen(function* () {
       url: sessionUrl(session),
       title: (session.navStatus._tag !== "Idle" && session.navStatus.title) || null,
       loading: session.navStatus._tag === "Loading",
+      ...(session.navStatus._tag === "LoadFailed"
+        ? {
+            loadError: {
+              url: session.navStatus.url,
+              code: session.navStatus.code,
+              description: session.navStatus.description,
+            },
+          }
+        : {}),
       control: { owner, ownedByCaller, generation: 0 },
       ...(session.viewport === undefined ? {} : { viewportSetting: session.viewport }),
       tabs: await threadTabEntries(ThreadId.make(session.threadId), agentSessionId),
@@ -2245,31 +2254,33 @@ const make = Effect.gen(function* () {
     };
   };
 
-  const threadTabEntries = async (threadId: ThreadId, agentSessionId?: string) => [
-    ...[...tabs.values()]
-      .filter((candidate) => candidate.threadId === threadId)
-      .map((candidate) => ({
-        tabId: candidate.tabId,
-        url: statusUrlOf(candidate),
-        ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
-        owner: tabOwner(candidate),
-        ownedByCaller: candidate.control.agentId === agentSessionId,
-        visible: isVisible(candidate),
-        ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
-      })),
-    ...(await unloadedSessions(threadId)).map((session) =>
-      unloadedTabEntry(session, agentSessionId),
-    ),
-  ];
+  // Both read the sessions first: a tab that unloads during that read would count as loaded too.
+  const threadTabEntries = async (threadId: ThreadId, agentSessionId?: string) => {
+    const unloaded = await unloadedSessions(threadId);
+    return [
+      ...[...tabs.values()]
+        .filter((candidate) => candidate.threadId === threadId)
+        .map((candidate) => ({
+          tabId: candidate.tabId,
+          url: statusUrlOf(candidate),
+          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
+          owner: tabOwner(candidate),
+          ownedByCaller: candidate.control.agentId === agentSessionId,
+          visible: isVisible(candidate),
+          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
+        })),
+      ...unloaded.map((session) => unloadedTabEntry(session, agentSessionId)),
+    ];
+  };
 
-  const ownsSeveralTabs = async (threadId: ThreadId, agentSessionId: string) =>
-    [...tabs.values()].filter(
+  const ownsSeveralTabs = async (threadId: ThreadId, agentSessionId: string) => {
+    const unloaded = await unloadedSessions(threadId);
+    const live = [...tabs.values()].filter(
       (tab) => tab.threadId === threadId && tab.control.agentId === agentSessionId,
-    ).length +
-      (await unloadedSessions(threadId)).filter(
-        (session) => session.automationOwner === agentSessionId,
-      ).length >
-    1;
+    );
+    const own = unloaded.filter((session) => session.automationOwner === agentSessionId);
+    return live.length + own.length > 1;
+  };
 
   const tabOwner = (tab: ServerTab) =>
     tab.control.controller !== null
