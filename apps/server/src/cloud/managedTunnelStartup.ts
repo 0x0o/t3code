@@ -246,9 +246,11 @@ export const makeManagedTunnelRecovery = Effect.fn("ManagedTunnelRecovery.make")
                   contactedRelay = true;
                 });
                 const dnsMissing = request?.dnsMissing ?? false;
+                // Each DNS repair is a full provision, so a failed one waits for the next request.
+                const once = dnsMissing && !request?.tunnelRejected;
                 return options.recover(config, { onRelayRequest, dnsMissing }).pipe(
                   Effect.retry({
-                    while: options.isRetryable,
+                    while: (error) => !once && options.isRetryable(error),
                     schedule: managedTunnelRecoveryRetrySchedule,
                   }),
                   Effect.onExit((exit) =>

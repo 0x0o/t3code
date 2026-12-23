@@ -690,6 +690,7 @@ export const recoverEnvironmentTunnelRecord = Effect.fn(
   readonly origin: RelayManagedEndpointOrigin;
   readonly dnsMissing: boolean;
 }) {
+  yield* Effect.annotateCurrentSpan({ "relay.managed_endpoint.dns_missing": input.dnsMissing });
   const links = yield* EnvironmentLinks.EnvironmentLinks;
   const allocations = yield* ManagedEndpointAllocations.ManagedEndpointAllocations;
   const managedEndpointProvider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
