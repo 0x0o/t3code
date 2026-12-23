@@ -3085,7 +3085,7 @@ it.each([true])(
 );
 
 it.each([false, true])(
-  "folds settled subagent wakes into the response that launched them, working=%s",
+  "folds settled subagent and pull request wakes into the response above them, working=%s",
   (isWorking) => {
     const time = (second: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString();
     const work = (
@@ -3110,7 +3110,7 @@ it.each([false, true])(
                 item: {
                   type: "notification",
                   source: notice === "monitor" ? { kind: notice } : { kind: notice, taskIds: [id] },
-                  outcome: "completed",
+                  outcome: notice === "monitor" ? "updated" : "completed",
                 },
               } as never,
             }
@@ -3148,6 +3148,8 @@ it.each([false, true])(
           work("monitor-notice", "wake-a", 21, "monitor"),
           work("read-a", "wake-a", 22),
           answer("ack-a", "wake-a", 25),
+          work("watch", "watch", 28, "monitor"),
+          answer("watch-update", "watch", 29),
           ...intervening,
           work("wake-b", "wake-b", 40, "delegated_task"),
           work("read-b", "wake-b", 41),
@@ -3167,20 +3169,21 @@ it.each([false, true])(
     const rows = present();
     const ids = rows.map((row) => row.id);
     expect(ids.filter((id) => id.startsWith("turn-fold:"))).toEqual(["turn-fold:initial"]);
-    expect(ids).toContain("monitor-notice");
-    for (const hidden of ["launch-tools", "launched", "wake-a", "read-a"]) {
+    // The prompt's own answer stays, however short.
+    expect(ids).toContain("launched");
+    for (const hidden of ["launch-tools", "wake-a", "monitor-notice", "read-a", "ack-a", "watch"]) {
       expect(ids).not.toContain(hidden);
     }
     if (isWorking) {
-      // The wake still answering stays itemized; the reply before it stays in view.
-      expect(ids).toContain("ack-a");
+      // The wake still answering stays itemized; the newest reply before it stays in view.
+      expect(ids).toContain("watch-update");
       expect(ids).toContain("wake-b");
     } else {
-      expect(ids).not.toContain("ack-a");
+      expect(ids).not.toContain("watch-update");
       expect(ids).not.toContain("wake-b");
       expect(ids).toContain("summary");
       expect(rows.find((row) => row.id === "turn-fold:initial")).toMatchObject({
-        label: "Worked for 14s",
+        label: "Worked for 15s",
       });
       const intervening = answer("question", "other", 30);
       const separated = present([

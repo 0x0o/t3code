@@ -121,8 +121,11 @@ export function countLiveSubagentTurnItems(items: Iterable<OrchestrationV2TurnIt
   return count;
 }
 
-/** A child can finish after another prompt. Only join a wake to a known launching turn. */
-export function createSubagentWakeMatcher() {
+/**
+ * Which wakes continue the response above them. A child can finish after another prompt, so it
+ * joins only the turn that launched it. A pull request watch has no launching turn to match.
+ */
+export function createBackgroundWakeMatcher() {
   const tasks = new Map<NodeId, RunId>();
   const threads = new Map<ThreadId, RunId>();
   return {
@@ -132,14 +135,10 @@ export function createSubagentWakeMatcher() {
       if (item.childThreadId != null) threads.set(item.childThreadId, runId);
     },
     matches(item: OrchestrationV2TurnItem | undefined, runId: RunId) {
-      if (
-        item?.type !== "notification" ||
-        item.outcome === "updated" ||
-        item.outcome === "unknown"
-      ) {
-        return false;
-      }
+      if (item?.type !== "notification") return false;
       const { source } = item;
+      if (source.kind === "monitor") return true;
+      if (item.outcome === "updated" || item.outcome === "unknown") return false;
       if (source.kind === "delegated_task") {
         return source.taskIds.length > 0 && source.taskIds.every((id) => tasks.get(id) === runId);
       }

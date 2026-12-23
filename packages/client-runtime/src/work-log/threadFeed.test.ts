@@ -418,7 +418,8 @@ it("folds settled subagent wakes into the response that launched them", () => {
   expect(settled.filter((id) => id.startsWith("run-fold:"))).toEqual(["run-fold:run-1"]);
   expect(settled.some((id) => id.includes("final"))).toBe(true);
   expect(settled.some((id) => id.includes("command-notice"))).toBe(true);
-  for (const hidden of ["launched", "ack-a", "item-command", "wake-a", "wake-b"]) {
+  expect(settled.some((id) => id.includes("launched"))).toBe(true);
+  for (const hidden of ["ack-a", "item-command", "wake-a", "wake-b"]) {
     expect(settled.some((id) => id.includes(hidden))).toBe(false);
   }
   expect(
@@ -434,7 +435,6 @@ it("folds settled subagent wakes into the response that launched them", () => {
   // The wake still answering keeps its own rows until it settles.
   const running = rowIds("running");
   expect(running.some((id) => id.includes("wake-b"))).toBe(true);
-  expect(running.some((id) => id.includes("launched"))).toBe(false);
   expect(running.some((id) => id.includes("ack-a"))).toBe(true);
 
   const separated = feedFor([
